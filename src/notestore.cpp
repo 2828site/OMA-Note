@@ -29,13 +29,25 @@ QString folded(const QString &text) {
     return folded;
 }
 
+QString defaultDataDirectory() {
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    const QString current = base + QStringLiteral("/oma-note");
+    const QString legacy = base + QStringLiteral("/jot");
+    if (!QFileInfo::exists(current) && QFileInfo::exists(legacy)) {
+        // Jot's notes carry over under the new name without copying or losing
+        // anything. If the move fails, keep using the old folder so the notes
+        // stay readable and writable.
+        if (!QDir().rename(legacy, current))
+            return legacy;
+    }
+    return current;
+}
+
 } // namespace
 
 NoteStore::NoteStore(const QString &dataDirectory) {
-    const QString data = dataDirectory.isEmpty()
-        ? QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/jot")
-        : dataDirectory;
-    m_notesDirectory = data + QStringLiteral("/notes");
+    m_dataDirectory = dataDirectory.isEmpty() ? defaultDataDirectory() : dataDirectory;
+    m_notesDirectory = m_dataDirectory + QStringLiteral("/notes");
 }
 
 QString NoteStore::newId() {
@@ -79,7 +91,7 @@ QList<Note> NoteStore::load(QString *error) const {
     for (const QFileInfo &info : files) {
         const QString id = info.completeBaseName();
         if (!validId(id)) {
-            problems << info.fileName() + QStringLiteral(": not a Jot note name");
+            problems << info.fileName() + QStringLiteral(": not an OMA Note name");
             continue;
         }
         QFile file(info.filePath());

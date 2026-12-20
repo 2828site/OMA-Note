@@ -44,16 +44,11 @@ Backend::Backend(const QString &dataDirectory, QObject *parent)
 }
 
 Backend::~Backend() {
-    // The window flushes on closing; this catches anything still pending if
+    // The windows flush on closing; this catches anything still pending if
     // the backend is destroyed directly.
-    if (m_saveTimer.isActive())
+    if (m_saveTimer.isActive() || std::any_of(m_entries.cbegin(), m_entries.cend(),
+                                             [](const Entry &entry) { return entry.dirty; }))
         flush();
-    else
-        for (const Entry &entry : m_entries)
-            if (entry.dirty) {
-                flush();
-                break;
-            }
 }
 
 Backend::Entry Backend::entryFor(const Note &note, bool onDisk) const {
@@ -109,6 +104,147 @@ QString Backend::currentTitle() const {
     return index < 0 ? QString() : m_entries.at(index).title;
 }
 
+bool Backend::hasNoteId(const QString &id) const {
+    return indexOf(id) >= 0;
+}
+
+void Backend::attach(QQuickItem *editor, const QString &noteId, bool followsCurrent) {
+    if (!editor)
+        return;
+    for (int i = m_attachments.size() - 1; i >= 0; --i) {
+        if (m_attachments.at(i).editor == editor) {
+            if (m_attachments.at(i).document)
+                disconnect(m_attachments.at(i).document, nullptr, this, nullptr);
+            m_attachments.removeAt(i);
+        }
+    }
+    Attachment attachment;
+    attachment.editor = editor;
+    attachment.noteId = noteId;
+    attachment.followsCurrent = followsCurrent;
+    if (auto *quickDocument = editor->property("textDocument").value<QQuickTextDocument *>()) {
+        attachment.document = quickDocument->textDocument();
+        QTextDocument *document = attachment.document;
+        connect(document, &QTextDocument::contentsChanged, this, [this, document] { documentChangedFor(document); });
+    }
+    m_attachments.append(attachment);
+    if (followsCurrent) {
+        loadCurrentIntoEditor();
+    } else {
+        const int index = indexOf(noteId);
+        if (index >= 0 && m_attachments.constLast().document)
+            applyTextToAttachment(m_attachments.last(), m_entries.at(index).text, false);
+    }
+}
+
+void Backend::attachEditor(QQuickItem *editor) {
+    attach(editor, {}, true);
+}
+
+void Backend::attachNoteEditor(QQuickItem *editor, const QString &noteId) {
+    attach(editor, noteId, false);
+}
+
+void Backend::pruneAttachments() {
+    for (int i = m_attachments.size() - 1; i >= 0; --i) {
+        if (!m_attachments.at(i).editor || !m_attachments.at(i).document)
+            m_attachments.removeAt(i);
+    }
+}
+
+QString Backend::documentText(const QTextDocument *document) const {
+    if (!document)
+        return {};
+    // toRawText() keeps non-breaking spaces and line separators as typed;
+    // only paragraph separators stand for the newlines between blocks.
+    QString text = document->toRawText();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    return text;
+}
+
+void Backend::applyTextToAttachment(Attachment &attachment, const QString &text, bool preserveCursor) {
+    if (!attachment.editor || !attachment.document)
+        return;
+    const int previousCursor = attachment.editor->property("cursorPosition").toInt();
+    m_loadingDocuments.insert(attachment.document);
+    attachment.editor->setProperty("text", text);
+    if (preserveCursor)
+        attachment.editor->setProperty("cursorPosition", qBound(0, previousCursor, int(text.size())));
+    if (attachment.document) {
+        attachment.document->clearUndoRedoStacks();
+        attachment.document->setModified(false);
+    }
+    m_loadingDocuments.remove(attachment.document);
+}
+
+void Backend::loadCurrentIntoEditor() {
+    pruneAttachments();
+    const int index = indexOf(m_currentId);
+    const QString text = index >= 0 ? m_entries.at(index).text : QString();
+    for (Attachment &attachment : m_attachments)
+        if (attachment.followsCurrent)
+            applyTextToAttachment(attachment, text, false);
+    if (index >= 0)
+        emit noteLoaded();
+}
+
+void Backend::syncNoteDocuments(const QString &noteId, QTextDocument *source, const QString &text) {
+    for (Attachment &attachment : m_attachments) {
+        if (!attachment.editor || !attachment.document || attachment.document == source)
+            continue;
+        const QString shownId = attachment.followsCurrent ? m_currentId : attachment.noteId;
+        if (shownId == noteId)
+            applyTextToAttachment(attachment, text, true);
+    }
+}
+
+void Backend::documentChangedFor(QTextDocument *document) {
+    if (m_loadingDocuments.contains(document))
+        return;
+    int sourceIndex = -1;
+    for (int i = 0; i < m_attachments.size(); ++i) {
+        if (m_attachments.at(i).document == document) {
+            sourceIndex = i;
+            break;
+        }
+    }
+    if (sourceIndex < 0)
+        return;
+    const QString noteId = m_attachments.at(sourceIndex).followsCurrent ? m_currentId : m_attachments.at(sourceIndex).noteId;
+    const int index = indexOf(noteId);
+    if (index < 0)
+        return;
+    Entry &entry = m_entries[index];
+    const QString text = documentText(document);
+    if (text == entry.text)
+        return;
+    entry.text = text;
+    entry.dirty = entry.text != entry.savedText;
+    const QString title = NoteStore::title(text);
+    const QString preview = NoteStore::preview(text);
+    const bool titleChanged = title != entry.title;
+    const bool listedChanged = titleChanged || preview != entry.preview;
+    entry.title = title;
+    entry.preview = preview;
+
+    // The same note can be open in the main window and on the desktop. Keep
+    // the other views in step without touching the document being typed in.
+    syncNoteDocuments(noteId, document, text);
+    if (entry.dirty) {
+        m_saveTimer.start();
+        setPending(true);
+    } else {
+        m_saveTimer.stop();
+        setPending(false);
+    }
+    if (listedChanged) {
+        rebuildVisible();
+        emit notesChanged();
+    }
+    if (titleChanged)
+        emit currentChanged();
+}
+
 void Backend::setQuery(const QString &query) {
     if (query == m_query)
         return;
@@ -136,92 +272,24 @@ void Backend::setQuery(const QString &query) {
     emit currentChanged();
 }
 
-void Backend::attachEditor(QQuickItem *editor) {
-    if (!editor)
-        return;
-    if (m_document)
-        disconnect(m_document, &QTextDocument::contentsChanged, this, &Backend::documentChanged);
-    m_editor = editor;
-    m_document.clear();
-    if (auto *quickDocument = editor->property("textDocument").value<QQuickTextDocument *>()) {
-        m_document = quickDocument->textDocument();
-        connect(m_document, &QTextDocument::contentsChanged, this, &Backend::documentChanged);
-    }
-    loadCurrentIntoEditor();
-}
-
-void Backend::loadCurrentIntoEditor() {
-    if (!m_editor || !m_document)
-        return;
-    const int index = indexOf(m_currentId);
-    const QString text = index >= 0 ? m_entries.at(index).text : QString();
-    m_loading = true;
-    m_editor->setProperty("text", text);
-    if (m_document) {
-        m_document->clearUndoRedoStacks();
-        m_document->setModified(false);
-    }
-    m_loading = false;
-    if (index >= 0)
-        emit noteLoaded();
-}
-
-QString Backend::documentText() const {
-    if (!m_document)
-        return {};
-    // toRawText() keeps non-breaking spaces and line separators as typed;
-    // only paragraph separators stand for the newlines between blocks.
-    QString text = m_document->toRawText();
-    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
-    return text;
-}
-
-void Backend::documentChanged() {
-    if (m_loading || !m_document || m_currentId.isEmpty())
-        return;
-    const int index = indexOf(m_currentId);
-    if (index < 0)
-        return;
-    Entry &entry = m_entries[index];
-    const QString text = documentText();
-    if (text == entry.text)
-        return;
-    entry.text = text;
-    entry.dirty = entry.text != entry.savedText;
-    const QString title = NoteStore::title(text);
-    const QString preview = NoteStore::preview(text);
-    const bool titleChanged = title != entry.title;
-    const bool listedChanged = titleChanged || preview != entry.preview;
-    entry.title = title;
-    entry.preview = preview;
-
-    if (entry.dirty) {
-        m_saveTimer.start();
-        setPending(true);
-    } else {
-        m_saveTimer.stop();
-        setPending(false);
-    }
-    if (listedChanged) {
-        rebuildVisible();
-        emit notesChanged();
-    }
-    if (titleChanged)
-        emit currentChanged();
-}
-
 void Backend::savePending() {
     setPending(false);
-    const int index = indexOf(m_currentId);
-    if (index < 0 || !m_entries.at(index).dirty)
-        return;
-    QString error;
-    if (saveEntry(index, &error)) {
-        if (m_problem == QStringLiteral("save"))
-            setProblem({}, {});
-    } else {
-        setProblem(QStringLiteral("save"), error);
+    bool ok = true;
+    QString firstError;
+    for (int i = 0; i < m_entries.size(); ++i) {
+        if (!m_entries.at(i).dirty)
+            continue;
+        QString error;
+        if (!saveEntry(i, &error)) {
+            ok = false;
+            if (firstError.isEmpty())
+                firstError = error;
+        }
     }
+    if (!ok)
+        setProblem(QStringLiteral("save"), firstError);
+    else if (m_problem == QStringLiteral("save"))
+        setProblem({}, {});
 }
 
 void Backend::flushCurrent() {
@@ -254,11 +322,55 @@ bool Backend::saveEntry(int index, QString *error) {
     entry.modified = note.modified;
     entry.onDisk = true;
     entry.dirty = false;
-    if (entry.id == m_currentId && m_document)
-        m_document->setModified(false);
+    // A saved document is clean again, which also ends TextEdit's current
+    // undo group so the next edit can be undone on its own.
+    for (Attachment &attachment : m_attachments) {
+        const QString shownId = attachment.followsCurrent ? m_currentId : attachment.noteId;
+        if (attachment.document && shownId == entry.id)
+            attachment.document->setModified(false);
+    }
     rebuildVisible();
     emit notesChanged();
     emit currentChanged();
+    return true;
+}
+
+bool Backend::persistNote(const QString &id) {
+    const int index = indexOf(id);
+    if (index < 0)
+        return false;
+    Entry &entry = m_entries[index];
+    if (entry.onDisk && !entry.dirty)
+        return true;
+    QString error;
+    if (!entry.onDisk && entry.text.isEmpty()) {
+        Note note{entry.id, {}, entry.modified};
+        if (!m_store.write(&note, &error)) {
+            setProblem(QStringLiteral("save"), error);
+            return false;
+        }
+        entry.savedText.clear();
+        entry.modified = note.modified;
+        entry.onDisk = true;
+        entry.dirty = false;
+        for (Attachment &attachment : m_attachments) {
+            const QString shownId = attachment.followsCurrent ? m_currentId : attachment.noteId;
+            if (attachment.document && shownId == entry.id)
+                attachment.document->setModified(false);
+        }
+        if (m_problem == QStringLiteral("save"))
+            setProblem({}, {});
+        rebuildVisible();
+        emit notesChanged();
+        emit currentChanged();
+        return true;
+    }
+    if (!saveEntry(index, &error)) {
+        setProblem(QStringLiteral("save"), error);
+        return false;
+    }
+    if (m_problem == QStringLiteral("save"))
+        setProblem({}, {});
     return true;
 }
 
@@ -323,11 +435,34 @@ void Backend::selectNote(int index) {
     const QString previousId = m_currentId;
     flushCurrent();
     removeEmptyDraft(previousId);
-    const int target = indexOf(targetId);
-    if (target < 0)
+    if (indexOf(targetId) < 0)
         return;
     m_currentId = targetId;
     loadCurrentIntoEditor();
+    emit currentChanged();
+}
+
+void Backend::selectNoteById(const QString &id) {
+    if (indexOf(id) < 0)
+        return;
+    if (!m_query.isEmpty()) {
+        m_query.clear();
+        emit queryChanged();
+    }
+    if (m_currentId != id) {
+        const QString previousId = m_currentId;
+        flushCurrent();
+        removeEmptyDraft(previousId);
+        if (indexOf(id) < 0)
+            return;
+        m_currentId = id;
+        rebuildVisible();
+        emit notesChanged();
+        loadCurrentIntoEditor();
+    } else {
+        rebuildVisible();
+        emit notesChanged();
+    }
     emit currentChanged();
 }
 
@@ -345,6 +480,7 @@ void Backend::deleteCurrent() {
     const int index = indexOf(m_currentId);
     if (index < 0)
         return;
+    const QString removedId = m_entries.at(index).id;
     const Entry entry = m_entries.at(index);
     if (entry.onDisk) {
         QString error;
@@ -370,6 +506,7 @@ void Backend::deleteCurrent() {
             setProblem({}, {});
     }
     emit totalCountChanged();
+    emit noteRemoved(removedId);
     rebuildVisible();
     emit notesChanged();
 

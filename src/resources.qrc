@@ -1,7 +1,8 @@
 <RCC>
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
-        <file alias="jot.svg">../share/jot.svg</file>
+        <file alias="DesktopNote.qml">DesktopNote.qml</file>
+        <file alias="oma-note.svg">../share/oma-note.svg</file>
         <file alias="skill.md">skill.md</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>

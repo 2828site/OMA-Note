@@ -10,13 +10,15 @@ struct Note {
     qint64 modified = 0; // milliseconds since the Unix epoch
 };
 
-// The notes as plain UTF-8 files, one per note, under <data>/jot/notes.
+// The notes as plain UTF-8 files, one per note, under <data>/oma-note/notes.
 // Writes replace a note atomically through QSaveFile, never in place.
 class NoteStore {
 public:
-    // Empty means $XDG_DATA_HOME/jot (usually ~/.local/share/jot).
+    // Empty means $XDG_DATA_HOME/oma-note (usually ~/.local/share/oma-note),
+    // moving Jot's old ~/.local/share/jot there the first time it is found.
     explicit NoteStore(const QString &dataDirectory = {});
 
+    QString dataDirectory() const { return m_dataDirectory; }
     QString notesDirectory() const { return m_notesDirectory; }
     QList<Note> load(QString *error = nullptr) const;
     bool read(const QString &id, Note *note, QString *error = nullptr) const;
@@ -36,5 +38,6 @@ public:
 private:
     QString pathFor(const QString &id) const;
 
+    QString m_dataDirectory;
     QString m_notesDirectory;
 };

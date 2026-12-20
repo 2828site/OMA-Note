@@ -1,39 +1,69 @@
-// jot — quick notes that save as you type.
+// oma-note — quick notes that save as you type, and can sit on the desktop.
 
 #include <QGuiApplication>
 #include <QIcon>
 #include <QKeySequence>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QQuickWindow>
 #include <QTimer>
 #include <QUrl>
+#include <unistd.h>
 
 #include "backend.h"
 #include "cli.h"
+#include "desktopnotes.h"
 #include "theme.h"
 #include "translator.h"
 
+namespace {
+
+// One running instance per user. `oma-note open` while the app is already
+// running (maybe only with desktop notes, its main window closed) brings the
+// main window forward instead of starting a second writer on the same notes.
+QString serverName() {
+    return QStringLiteral("oma-note-%1").arg(static_cast<qulonglong>(::getuid()));
+}
+
+bool notifyRunningInstance(const QString &name) {
+    QLocalSocket socket;
+    socket.connectToServer(name);
+    if (!socket.waitForConnected(300))
+        return false;
+    socket.write("open\n");
+    socket.waitForBytesWritten(300);
+    socket.disconnectFromServer();
+    return true;
+}
+
+} // namespace
+
 int main(int argc, char *argv[]) {
-    // Only `jot open` (which the launcher runs) shows a window. Bare `jot`,
-    // the note commands, help and version need no display, so they must not
-    // wait on Wayland when run from a script.
+    // Only `oma-note open` (which the launcher runs) shows the window. Bare
+    // `oma-note`, the note commands, help and version need no display, so they
+    // must not wait on Wayland when run from a script.
     const bool windowed = argc > 1 && qstrcmp(argv[1], "open") == 0;
     if (!windowed)
         qputenv("QT_QPA_PLATFORM", "offscreen");
 
     QGuiApplication app(argc, argv);
-    app.setApplicationName("jot");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationName("oma-note");
+    app.setApplicationVersion("0.2.0");
     if (!windowed)
         return runCli(app.arguments());
 
-    // Matches the window to jot.desktop, so the compositor (Wayland app_id)
+    const QString socketName = serverName();
+    if (notifyRunningInstance(socketName))
+        return 0;
+
+    // Matches the window to oma-note.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
-    app.setDesktopFileName("jot");
-    app.setWindowIcon(QIcon::fromTheme("jot", QIcon(":/jot.svg")));
+    app.setDesktopFileName("oma-note");
+    app.setWindowIcon(QIcon::fromTheme("oma-note", QIcon(":/oma-note.svg")));
 
     QQuickStyle::setStyle("Material");
 
@@ -50,14 +80,42 @@ int main(int argc, char *argv[]) {
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+
+    // The desktop note windows are created from the same QML engine, once its
+    // context has the objects they read.
+    DesktopNotes desktopNotes(&engine, &backend);
+    engine.rootContext()->setContextProperty("desktopNotes", &desktopNotes);
+
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+    desktopNotes.restore();
+
+    QLocalServer server;
+    QObject::connect(&server, &QLocalServer::newConnection, &app, [&server, &desktopNotes] {
+        while (QLocalSocket *connection = server.nextPendingConnection()) {
+            QObject::connect(connection, &QLocalSocket::disconnected, connection, &QObject::deleteLater);
+            connection->readAll();
+            desktopNotes.showMain();
+        }
+    });
+    QLocalServer::removeServer(socketName);
+    if (!server.listen(socketName))
+        qWarning().noquote() << "oma-note: could not listen on" << socketName << ":" << server.errorString();
+
+    // Whatever path ends the app, pending edits and the desktop note layout
+    // are written before it exits, and desktop windows must not misread the
+    // teardown as the person unpinning them.
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&desktopNotes, &backend] {
+        desktopNotes.prepareToQuit();
+        backend.flush();
+    });
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
     // press the keys in OMARCHY_LOOK_KEYS through the window's Shortcuts,
-    // save it once it has settled, and quit.
+    // save it once it has settled, and quit. OMARCHY_LOOK_DESKTOP=1 captures
+    // a desktop note instead of the main window.
     if (const QString shot = qEnvironmentVariable("OMARCHY_LOOK_SCREENSHOT"); !shot.isEmpty()) {
         const QStringList size = qEnvironmentVariable("OMARCHY_LOOK_SIZE").split('x');
         if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()); window && size.size() == 2)
@@ -76,9 +134,14 @@ int main(int argc, char *argv[]) {
             });
         }
         const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
-        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
-            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
-                window->grabWindow().save(shot);
+        QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, &desktopNotes, shot] {
+            QQuickWindow *target = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
+            if (qEnvironmentVariableIsSet("OMARCHY_LOOK_DESKTOP")) {
+                if (QQuickWindow *desktopWindow = desktopNotes.firstWindow())
+                    target = desktopWindow;
+            }
+            if (target)
+                target->grabWindow().save(shot);
             QCoreApplication::quit();
         });
     }

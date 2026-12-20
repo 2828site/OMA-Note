@@ -10,7 +10,7 @@ ApplicationWindow {
     minimumWidth: 720
     minimumHeight: 480
     visible: true
-    title: backend.currentTitle.length > 0 ? backend.currentTitle + " — Jot" : "Jot"
+    title: backend.currentTitle.length > 0 ? backend.currentTitle + " — OMA Note" : "OMA Note"
     color: theme.background
 
     Material.theme: theme.light ? Material.Light : Material.Dark
@@ -28,7 +28,12 @@ ApplicationWindow {
     readonly property color selectionColor: mix(theme.background, theme.accent, 0.3)
     readonly property bool dialogOpen: deleteDialog.opened || closeDialog.opened
     readonly property bool modalOpen: help.opened || dialogOpen
+    readonly property bool currentPinned: backend.currentId.length > 0 && desktopNotes !== null
+                                          && desktopNotes.pinnedIds.indexOf(backend.currentId) >= 0
     property bool closingForced: false
+    property bool quitAfterClose: false
+
+    Component.onCompleted: desktopNotes.setMainWindow(win)
 
     function mix(a, b, amount) {
         return Qt.rgba(a.r + (b.r - a.r) * amount,
@@ -63,6 +68,51 @@ ApplicationWindow {
 
     function clearSearch() {
         backend.query = ""
+        win.focusEditor()
+    }
+
+    // Brings the main window forward, from a desktop note's Open button or a
+    // second launch of the app, and shows that note when one is named.
+    function showWindow(noteId) {
+        win.closingForced = false
+        win.quitAfterClose = false
+        win.show()
+        // The offscreen test platform has no raise or activation; real
+        // desktops do.
+        if (Qt.platform.pluginName !== "offscreen") {
+            win.raise()
+            win.requestActivate()
+        }
+        if (noteId.length > 0)
+            backend.selectNoteById(noteId)
+        Qt.callLater(win.focusEditor)
+    }
+
+    function closeWindow() {
+        win.quitAfterClose = false
+        win.close()
+    }
+
+    function quitApp() {
+        win.quitAfterClose = true
+        if (!backend.flush()) {
+            closeDialog.open()
+            return
+        }
+        win.finishQuit()
+    }
+
+    function finishQuit() {
+        win.closingForced = true
+        desktopNotes.prepareToQuit()
+        win.close()
+        Qt.quit()
+    }
+
+    function toggleDesktop() {
+        if (!backend.hasNote)
+            return
+        desktopNotes.toggle(backend.currentId)
         win.focusEditor()
     }
 
@@ -112,6 +162,11 @@ ApplicationWindow {
         onActivated: deleteDialog.open()
     }
     Shortcut {
+        sequence: "Ctrl+D"
+        enabled: !win.modalOpen && backend.hasNote
+        onActivated: win.toggleDesktop()
+    }
+    Shortcut {
         sequence: "F1"
         enabled: !win.dialogOpen
         onActivated: help.opened ? help.close() : help.open()
@@ -124,18 +179,25 @@ ApplicationWindow {
     Shortcut {
         sequence: "Ctrl+W"
         enabled: !win.modalOpen
-        onActivated: win.close()
+        onActivated: win.closeWindow()
     }
     Shortcut {
         sequence: "Ctrl+Q"
         enabled: !win.modalOpen
-        onActivated: win.close()
+        onActivated: win.quitApp()
     }
 
     Connections {
         target: backend
         function onNoteLoaded() {
             editor.cursorPosition = editor.length
+        }
+    }
+
+    Connections {
+        target: desktopNotes
+        function onOpenRequested(noteId) {
+            win.showWindow(noteId)
         }
     }
 
@@ -170,12 +232,13 @@ ApplicationWindow {
                         spacing: 10
 
                         Label {
-                            text: "Jot"
-                            font.pixelSize: theme.textSize + 10
+                            Layout.fillWidth: true
+                            text: "OMA Note"
+                            font.pixelSize: theme.textSize + 8
                             font.bold: true
                             color: theme.foreground
+                            elide: Text.ElideRight
                         }
-                        Item { Layout.fillWidth: true }
                         Label {
                             text: qsTr("%Ln notes", "", backend.totalCount)
                             font.pixelSize: Math.max(10, theme.textSize - 1)
@@ -282,6 +345,15 @@ ApplicationWindow {
                                         font.bold: true
                                         color: theme.foreground
                                         elide: Text.ElideRight
+                                    }
+                                    Rectangle {
+                                        objectName: "pinnedDot"
+                                        visible: desktopNotes !== null && desktopNotes.pinnedIds.indexOf(row.modelData.id) >= 0
+                                        Layout.preferredWidth: 6
+                                        Layout.preferredHeight: 6
+                                        Layout.alignment: Qt.AlignVCenter
+                                        radius: 3
+                                        color: theme.accent
                                     }
                                     Label {
                                         text: win.noteDateLabel(row.modelData.modified)
@@ -414,6 +486,24 @@ ApplicationWindow {
                                 color: win.mutedColor
                             }
                             Item { Layout.fillWidth: true }
+                            Button {
+                                id: desktopButton
+                                objectName: "desktopButton"
+                                visible: backend.hasNote
+                                Material.roundedScale: theme.radius
+                                font.pixelSize: theme.textSize
+                                flat: true
+                                text: win.currentPinned ? qsTr("On desktop") : qsTr("Put on desktop")
+                                focusPolicy: Qt.NoFocus
+                                onClicked: win.toggleDesktop()
+                                contentItem: Label {
+                                    text: desktopButton.text
+                                    font: desktopButton.font
+                                    color: desktopButton.hovered || win.currentPinned ? theme.accent : win.mutedColor
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                            }
                             Button {
                                 id: deleteButton
                                 objectName: "deleteButton"
@@ -569,8 +659,10 @@ ApplicationWindow {
                     { keys: "Ctrl+Z", action: qsTr("Undo") },
                     { keys: "Ctrl+Shift+Z", action: qsTr("Redo") },
                     { keys: "Ctrl+Shift+Delete", action: qsTr("Delete note") },
+                    { keys: "Ctrl+D", action: qsTr("Put on desktop or remove") },
                     { keys: "F1 / Ctrl+?", action: qsTr("Show or hide shortcuts") },
-                    { keys: "Ctrl+W / Ctrl+Q", action: qsTr("Close the window") }
+                    { keys: "Ctrl+W", action: qsTr("Close the window") },
+                    { keys: "Ctrl+Q", action: qsTr("Quit OMA Note") }
                 ]
                 delegate: RowLayout {
                     required property var modelData
@@ -686,7 +778,12 @@ ApplicationWindow {
             radius: theme.radius
         }
         onOpened: keepEditingButton.forceActiveFocus()
-        onClosed: if (!win.closingForced) win.focusEditor()
+        onClosed: {
+            if (!win.closingForced) {
+                win.quitAfterClose = false
+                win.focusEditor()
+            }
+        }
 
         contentItem: ColumnLayout {
             spacing: 14
@@ -704,7 +801,7 @@ ApplicationWindow {
             }
             Label {
                 Layout.fillWidth: true
-                text: qsTr("Jot couldn't save your changes. If you close now, they'll be lost.")
+                text: qsTr("OMA Note couldn't save your changes. If you close now, they'll be lost.")
                 wrapMode: Text.Wrap
                 font.pixelSize: theme.textSize
                 color: win.mutedColor
@@ -734,7 +831,10 @@ ApplicationWindow {
                     onClicked: {
                         win.closingForced = true
                         closeDialog.close()
-                        win.close()
+                        if (win.quitAfterClose)
+                            win.finishQuit()
+                        else
+                            win.close()
                     }
                     contentItem: Label {
                         text: closeAnywayButton.text

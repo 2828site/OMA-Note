@@ -7,9 +7,11 @@
 #include <QKeyEvent>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QQmlApplicationEngine>
+#include <QScreen>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -19,6 +21,7 @@
 #include <QtTest>
 
 #include "backend.h"
+#include "desktopnotes.h"
 #include "notestore.h"
 #include "theme.h"
 #include "translator.h"
@@ -28,6 +31,11 @@ namespace {
 bool write(const QString &path, const QByteArray &contents) {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+QByteArray readAll(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
 }
 
 int lines(const QString &path) {
@@ -210,7 +218,7 @@ QString seedNote(const QString &dataDirectory, const QString &text) {
 }
 
 bool openWindow(QQmlApplicationEngine &engine, Translator &translator, Theme &theme, Backend &backend,
-                QQuickWindow *&window, QStringList &warnings) {
+                DesktopNotes &desktopNotes, QQuickWindow *&window, QStringList &warnings) {
     QCoreApplication::installTranslator(&translator);
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errors) {
@@ -220,6 +228,7 @@ bool openWindow(QQmlApplicationEngine &engine, Translator &translator, Theme &th
     engine.rootContext()->setContextProperty("translator", &translator);
     engine.rootContext()->setContextProperty("theme", &theme);
     engine.rootContext()->setContextProperty("backend", &backend);
+    engine.rootContext()->setContextProperty("desktopNotes", &desktopNotes);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return false;
@@ -227,7 +236,10 @@ bool openWindow(QQmlApplicationEngine &engine, Translator &translator, Theme &th
     if (!window || !QTest::qWaitForWindowExposed(window))
         return false;
     window->requestActivate();
-    return QTest::qWaitForWindowActive(window);
+    if (!QTest::qWaitForWindowActive(window))
+        return false;
+    desktopNotes.restore();
+    return true;
 }
 
 struct CliResult {
@@ -236,7 +248,7 @@ struct CliResult {
     QString err;
 };
 
-CliResult runJot(const QString &dataHome, const QStringList &arguments, const QByteArray &input = {},
+CliResult runOmaNote(const QString &dataHome, const QStringList &arguments, const QByteArray &input = {},
                  const QString &homeDirectory = {}) {
     QProcess process;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
@@ -247,16 +259,16 @@ CliResult runJot(const QString &dataHome, const QStringList &arguments, const QB
     if (!homeDirectory.isEmpty())
         env.insert("HOME", homeDirectory);
     process.setProcessEnvironment(env);
-    process.start(QStringLiteral(JOT_BINARY), arguments);
+    process.start(QStringLiteral(OMA_NOTE_BINARY), arguments);
     if (!process.waitForStarted(5000))
-        return {-1, {}, "jot did not start"};
+        return {-1, {}, "oma-note did not start"};
     if (!input.isEmpty())
         process.write(input);
     process.closeWriteChannel();
     if (!process.waitForFinished(10000)) {
         process.kill();
         process.waitForFinished();
-        return {-2, {}, "jot timed out"};
+        return {-2, {}, "oma-note timed out"};
     }
     return {process.exitCode(), QString::fromUtf8(process.readAllStandardOutput()),
             QString::fromUtf8(process.readAllStandardError())};
@@ -266,9 +278,17 @@ QJsonObject parseJson(const QString &text) {
     return QJsonDocument::fromJson(text.toUtf8()).object();
 }
 
+QJsonObject firstPin(const QString &dataDirectory) {
+    QFile file(dataDirectory + QStringLiteral("/desktop.json"));
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    return QJsonDocument::fromJson(file.readAll()).object()
+        .value(QStringLiteral("notes")).toArray().at(0).toObject();
+}
+
 } // namespace
 
-class JotTests : public QObject {
+class OmaNoteTests : public QObject {
     Q_OBJECT
 
 private slots:
@@ -556,9 +576,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
 
         QCOMPARE(backend.totalCount(), 2);
         QCOMPARE(backend.currentIndex(), 0);
@@ -575,7 +596,7 @@ private slots:
         auto *status = item(window->contentItem(), "statusLabel");
         QVERIFY(status);
         QCOMPARE(status->property("text").toString(), QString("Saved"));
-        QCOMPARE(window->title(), QString("Newer note — Jot"));
+        QCOMPARE(window->title(), QString("Newer note — OMA Note"));
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
@@ -586,9 +607,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
 
         // A first run opens on an empty draft, ready to type.
         QCOMPARE(backend.totalCount(), 1);
@@ -636,9 +658,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
 
         typeText(window, "quick note");
         QVERIFY(backend.pending());
@@ -656,15 +679,19 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *editor = item(window->contentItem(), "editor");
         QVERIFY(editor);
 
         typeText(window, "hello");
         QTRY_VERIFY_WITH_TIMEOUT(!backend.pending(), 3000);
         QCOMPARE(NoteStore(data.path()).load().first().text, QString("hello"));
+        // A pause longer than TextEdit's undo-grouping interval, so the next
+        // keystroke is its own undo step regardless of machine timing.
+        QTest::qWait(120);
 
         typeText(window, "!");
         QCOMPARE(editor->property("text").toString(), QString("hello!"));
@@ -697,9 +724,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *editor = item(window->contentItem(), "editor");
         auto *list = item(window->contentItem(), "noteList");
         auto *search = item(window->contentItem(), "searchField");
@@ -779,9 +807,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *help = window->findChild<QObject *>("help");
         QVERIFY(help);
         auto *editor = item(window->contentItem(), "editor");
@@ -810,9 +839,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *dialog = window->findChild<QObject *>("deleteDialog");
         QVERIFY(dialog);
         NoteStore store(data.path());
@@ -856,9 +886,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         QCOMPARE(backend.currentTitle(), QString("Newer"));
 
         backend.deleteCurrent();
@@ -883,9 +914,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *editor = item(window->contentItem(), "editor");
         QVERIFY(editor);
 
@@ -931,9 +963,10 @@ private slots:
         Theme theme(dir.path());
         Backend backend(data.path());
         QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
         QQuickWindow *window = nullptr;
         QStringList warnings;
-        QVERIFY(openWindow(engine, translator, theme, backend, window, warnings));
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
         auto *status = item(window->contentItem(), "statusLabel");
         auto *search = item(window->contentItem(), "searchField");
         QVERIFY(status && search);
@@ -955,11 +988,212 @@ private slots:
         QCoreApplication::removeTranslator(&translator);
     }
 
+    void desktopPinCreatesAnEditableWindow() {
+        QTemporaryDir dir, data;
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Backend backend(data.path());
+        QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
+        QQuickWindow *window = nullptr;
+        QStringList warnings;
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
+
+        const QString noteId = backend.currentId();
+        QVERIFY(NoteStore::validId(noteId));
+        QCOMPARE(desktopNotes.pinnedIds().size(), 0);
+        // The empty draft isn't written until it is pinned.
+        QVERIFY(NoteStore(data.path()).load().isEmpty());
+        auto *desktopButton = item(window->contentItem(), "desktopButton");
+        QVERIFY(desktopButton);
+        QCOMPARE(desktopButton->property("text").toString(), QString("Put on desktop"));
+
+        // Ctrl+D pins the current note; its empty draft is saved so the pin
+        // still points at a note after a restart.
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_VERIFY(desktopNotes.isPinned(noteId));
+        QCOMPARE(desktopNotes.pinnedIds().size(), 1);
+        QCOMPARE(desktopButton->property("text").toString(), QString("On desktop"));
+        QCOMPARE(NoteStore(data.path()).load().size(), 1);
+        QCOMPARE(NoteStore(data.path()).load().first().id, noteId);
+
+        QPointer<QQuickWindow> desktopWindow = desktopNotes.firstWindow();
+        QVERIFY(desktopWindow);
+        QVERIFY(desktopWindow != window);
+        QTRY_VERIFY(desktopWindow->isVisible());
+        auto *desktopEditor = item(desktopWindow->contentItem(), "desktopEditor");
+        QVERIFY(desktopEditor);
+        QCOMPARE(desktopEditor->property("text").toString(), QString());
+        const QJsonObject pin = firstPin(data.path());
+        QCOMPARE(pin.value("id").toString(), noteId);
+        QVERIFY(pin.value("width").toInt() >= 220);
+        QVERIFY(pin.value("height").toInt() >= 160);
+
+        // Typing in the desktop note updates the main editor and the file.
+        desktopWindow->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(desktopWindow));
+        desktopEditor->forceActiveFocus();
+        QVERIFY(desktopEditor->hasActiveFocus());
+        typeText(desktopWindow, "sticky idea");
+        QTRY_COMPARE(desktopEditor->property("text").toString(), QString("sticky idea"));
+        auto *mainEditor = item(window->contentItem(), "editor");
+        QVERIFY(mainEditor);
+        QTRY_COMPARE(mainEditor->property("text").toString(), QString("sticky idea"));
+        QTRY_VERIFY_WITH_TIMEOUT(!backend.pending(), 3000);
+        QCOMPARE(backend.currentTitle(), QString("sticky idea"));
+        QCOMPARE(NoteStore(data.path()).load().first().text, QString("sticky idea"));
+
+        // The main window's Ctrl+D takes it off the desktop without deleting it.
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_VERIFY(!desktopNotes.isPinned(noteId));
+        QCOMPARE(desktopNotes.pinnedIds().size(), 0);
+        QTRY_VERIFY(desktopWindow.isNull() || !desktopWindow->isVisible());
+        QCOMPARE(NoteStore(data.path()).load().size(), 1);
+        QCOMPARE(NoteStore(data.path()).load().first().text, QString("sticky idea"));
+        const QJsonObject after = parseJson(QString::fromUtf8(readAll(data.path() + "/desktop.json")));
+        QCOMPARE(after.value("notes").toArray().size(), 0);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void desktopPinRestoresGeometryAndKeepsIt() {
+        QTemporaryDir dir, data;
+        const QString noteId = seedNote(data.path(), "On the desk\nbody");
+        QVERIFY(NoteStore::validId(noteId));
+        QScreen *screen = QGuiApplication::primaryScreen();
+        QVERIFY(screen);
+        const QRect screenGeometry = screen->geometry();
+        const int startX = qBound(5, 30, qMax(5, screenGeometry.width() - 430));
+        const int startY = qBound(5, 40, qMax(5, screenGeometry.height() - 430));
+        const QJsonObject stored{
+            {QStringLiteral("version"), 1},
+            {QStringLiteral("notes"),
+             QJsonArray{QJsonObject{{QStringLiteral("id"), noteId},
+                                    {QStringLiteral("screen"), screen->name()},
+                                    {QStringLiteral("x"), startX},
+                                    {QStringLiteral("y"), startY},
+                                    {QStringLiteral("width"), 300},
+                                    {QStringLiteral("height"), 280}}}}};
+        QVERIFY(write(data.path() + "/desktop.json", QJsonDocument(stored).toJson()));
+
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Backend backend(data.path());
+        QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
+        QQuickWindow *window = nullptr;
+        QStringList warnings;
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
+
+        QCOMPARE(desktopNotes.pinnedIds(), QStringList{noteId});
+        QPointer<QQuickWindow> desktopWindow = desktopNotes.firstWindow();
+        QVERIFY(desktopWindow);
+        const QPoint origin = screenGeometry.topLeft();
+        QCOMPARE(desktopWindow->size(), QSize(300, 280));
+        QCOMPARE(desktopWindow->position(), origin + QPoint(startX, startY));
+
+        // Dragging by the header moves the window and remembers where it went.
+        desktopNotes.startDrag(noteId, origin.x() + startX + 10, origin.y() + startY + 12);
+        desktopNotes.dragTo(noteId, origin.x() + 90 + 10, origin.y() + 100 + 12);
+        QCOMPARE(desktopWindow->position(), origin + QPoint(90, 100));
+        QTRY_COMPARE_WITH_TIMEOUT(firstPin(data.path()).value("x").toInt(), 90, 2000);
+        QCOMPARE(firstPin(data.path()).value("y").toInt(), 100);
+
+        // Resizing from the corner changes the size and is saved too.
+        desktopNotes.startResize(noteId, origin.x() + 200, origin.y() + 200);
+        desktopNotes.resizeTo(noteId, origin.x() + 240, origin.y() + 230);
+        QCOMPARE(desktopWindow->size(), QSize(340, 310));
+        QTRY_COMPARE_WITH_TIMEOUT(firstPin(data.path()).value("width").toInt(), 340, 2000);
+        QCOMPARE(firstPin(data.path()).value("height").toInt(), 310);
+
+        // Deleting the note takes its desktop window and pin with it.
+        backend.deleteCurrent();
+        QTRY_VERIFY(!desktopNotes.isPinned(noteId));
+        QVERIFY(desktopNotes.pinnedIds().isEmpty());
+        QTRY_VERIFY(desktopWindow.isNull() || !desktopWindow->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(parseJson(QString::fromUtf8(readAll(data.path() + "/desktop.json")))
+                                      .value("notes")
+                                      .toArray()
+                                      .size(),
+                                  0, 2000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void windowHidesToDesktopAndReopens() {
+        QTemporaryDir dir, data;
+        const QString noteId = seedNote(data.path(), "Keep handy\nremember this");
+        QVERIFY(NoteStore::validId(noteId));
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Backend backend(data.path());
+        QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
+        QQuickWindow *window = nullptr;
+        QStringList warnings;
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
+
+        QTest::keyClick(window, Qt::Key_D, Qt::ControlModifier);
+        QTRY_VERIFY(desktopNotes.isPinned(noteId));
+        QPointer<QQuickWindow> desktopWindow = desktopNotes.firstWindow();
+        QVERIFY(desktopWindow);
+        QTRY_VERIFY(desktopWindow->isVisible());
+
+        // Closing the main window with a desktop note open only hides it; the
+        // note stays on the desktop.
+        window->close();
+        QTRY_VERIFY(!window->isVisible());
+        QVERIFY(desktopWindow && desktopWindow->isVisible());
+
+        // Launching the app again (the single-instance signal) brings it back.
+        desktopNotes.showMain();
+        QTRY_VERIFY(window->isVisible());
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+
+        // The desktop note's own close button takes it off the desktop and
+        // leaves the note itself in the collection.
+        auto *closeButton = item(desktopWindow->contentItem(), "desktopCloseButton");
+        QVERIFY(closeButton);
+        clickItem(closeButton);
+        QTRY_VERIFY(desktopNotes.pinnedIds().isEmpty());
+        QTRY_VERIFY(desktopWindow.isNull() || !desktopWindow->isVisible());
+        QCOMPARE(NoteStore(data.path()).load().size(), 1);
+        QCOMPARE(NoteStore(data.path()).load().first().id, noteId);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void cliMigratesJotNotes() {
+        QTemporaryDir base;
+        const QString dataHome = base.path();
+        const QString legacyNotes = dataHome + "/jot/notes";
+        QVERIFY(QDir().mkpath(legacyNotes));
+        const QString id = NoteStore::newId();
+        QVERIFY(write(legacyNotes + "/" + id + ".txt", "Old Jot note"));
+
+        auto result = runOmaNote(dataHome, {"list", "--json"});
+        QCOMPARE(result.code, 0);
+        const QJsonObject listed = parseJson(result.out);
+        QCOMPARE(listed.value("count").toInt(), 1);
+        QCOMPARE(listed.value("notes").toArray().first().toObject().value("id").toString(), id);
+        QVERIFY(QFileInfo::exists(dataHome + "/oma-note/notes/" + id + ".txt"));
+        QVERIFY(!QFileInfo::exists(dataHome + "/jot"));
+
+        result = runOmaNote(dataHome, {"read", id, "--json"});
+        QCOMPARE(result.code, 0);
+        QCOMPARE(parseJson(result.out).value("text").toString(), QString("Old Jot note"));
+    }
+
     void cliCreatesListsSearchesAndAppends() {
         QTemporaryDir home;
         const QString dataHome = home.path();
 
-        auto result = runJot(dataHome, {"new", "--json", "First note\nbody"});
+        auto result = runOmaNote(dataHome, {"new", "--json", "First note\nbody"});
         QCOMPARE(result.code, 0);
         const QJsonObject created = parseJson(result.out);
         const QString id = created.value("id").toString();
@@ -967,70 +1201,70 @@ private slots:
         QCOMPARE(created.value("title").toString(), QString("First note"));
         QCOMPARE(created.value("text").toString(), QString("First note\nbody"));
 
-        result = runJot(dataHome, {"list", "--json"});
+        result = runOmaNote(dataHome, {"list", "--json"});
         QCOMPARE(result.code, 0);
         QJsonObject listed = parseJson(result.out);
         QCOMPARE(listed.value("count").toInt(), 1);
         QCOMPARE(listed.value("notes").toArray().first().toObject().value("id").toString(), id);
 
         // Append adds a new line; the unique id prefix is enough.
-        result = runJot(dataHome, {"append", id.left(19), "second line", "--json"});
+        result = runOmaNote(dataHome, {"append", id.left(19), "second line", "--json"});
         QCOMPARE(result.code, 0);
         QCOMPARE(parseJson(result.out).value("text").toString(), QString("First note\nbody\nsecond line"));
 
-        result = runJot(dataHome, {"read", id, "--json"});
+        result = runOmaNote(dataHome, {"read", id, "--json"});
         QCOMPARE(result.code, 0);
         QCOMPARE(parseJson(result.out).value("text").toString(), QString("First note\nbody\nsecond line"));
 
-        result = runJot(dataHome, {"read", id});
+        result = runOmaNote(dataHome, {"read", id});
         QCOMPARE(result.code, 0);
         QCOMPARE(result.out, QString("First note\nbody\nsecond line\n"));
 
-        result = runJot(dataHome, {"search", "SECOND", "--json"});
+        result = runOmaNote(dataHome, {"search", "SECOND", "--json"});
         QCOMPARE(result.code, 0);
         QCOMPARE(parseJson(result.out).value("count").toInt(), 1);
 
-        result = runJot(dataHome, {"search", "nothing-here", "--json"});
+        result = runOmaNote(dataHome, {"search", "nothing-here", "--json"});
         QCOMPARE(result.code, 0);
         QCOMPARE(parseJson(result.out).value("count").toInt(), 0);
 
         // Piped text works for new notes and appends, keeping its lines.
-        result = runJot(dataHome, {"new", "--json", "-"}, "Piped first line\nPiped second line\n");
+        result = runOmaNote(dataHome, {"new", "--json", "-"}, "Piped first line\nPiped second line\n");
         QCOMPARE(result.code, 0);
         const QJsonObject piped = parseJson(result.out);
         const QString pipedId = piped.value("id").toString();
         QCOMPARE(piped.value("text").toString(), QString("Piped first line\nPiped second line\n"));
         QCOMPARE(piped.value("title").toString(), QString("Piped first line"));
 
-        result = runJot(dataHome, {"append", "--json", pipedId}, "Piped third line\n");
+        result = runOmaNote(dataHome, {"append", "--json", pipedId}, "Piped third line\n");
         QCOMPARE(result.code, 0);
         QCOMPARE(parseJson(result.out).value("text").toString(),
                  QString("Piped first line\nPiped second line\nPiped third line\n"));
 
-        result = runJot(dataHome, {"list"});
+        result = runOmaNote(dataHome, {"list"});
         QCOMPARE(result.code, 0);
         QCOMPARE(result.out.count('\n'), 2);
 
         // Mistakes exit 1 with an error on stderr.
-        result = runJot(dataHome, {"new", ""});
+        result = runOmaNote(dataHome, {"new", ""});
         QCOMPARE(result.code, 1);
         QVERIFY(result.err.contains("needs some text"));
-        result = runJot(dataHome, {"read", "no-such-id"});
+        result = runOmaNote(dataHome, {"read", "no-such-id"});
         QCOMPARE(result.code, 1);
         QVERIFY(result.err.contains("No note matches"));
-        result = runJot(dataHome, {"frobnicate"});
+        result = runOmaNote(dataHome, {"frobnicate"});
         QCOMPARE(result.code, 1);
         QVERIFY(result.err.contains("Unknown command"));
 
-        result = runJot(dataHome, {"--help"});
+        result = runOmaNote(dataHome, {"--help"});
         QCOMPARE(result.code, 0);
         QVERIFY(result.out.contains("new"));
-        result = runJot(dataHome, {"help", "append"});
+        result = runOmaNote(dataHome, {"help", "append"});
         QCOMPARE(result.code, 0);
         QVERIFY(result.out.contains("--json"));
-        result = runJot(dataHome, {"--version"});
+        result = runOmaNote(dataHome, {"--version"});
         QCOMPARE(result.code, 0);
-        QVERIFY(result.out.startsWith("jot "));
+        QVERIFY(result.out.startsWith("oma-note "));
     }
 
     void cliInstallsTheAgentSkill() {
@@ -1038,23 +1272,23 @@ private slots:
         const QString dataHome = home.path() + "/data";
         QVERIFY(QDir(home.path()).mkpath(".claude"));
 
-        auto result = runJot(dataHome, {"skill"});
+        auto result = runOmaNote(dataHome, {"skill"});
         QCOMPARE(result.code, 0);
-        QVERIFY(result.out.contains("name: jot"));
-        QVERIFY(result.out.contains("jot new"));
+        QVERIFY(result.out.contains("name: oma-note"));
+        QVERIFY(result.out.contains("oma-note new"));
 
-        result = runJot(dataHome, {"skill", "install"}, {}, home.path());
+        result = runOmaNote(dataHome, {"skill", "install"}, {}, home.path());
         QCOMPARE(result.code, 0);
-        const QString skillFile = home.path() + "/.agents/skills/jot/SKILL.md";
+        const QString skillFile = home.path() + "/.agents/skills/oma-note/SKILL.md";
         QVERIFY(QFileInfo::exists(skillFile));
         QFile file(skillFile);
         QVERIFY(file.open(QIODevice::ReadOnly));
-        QVERIFY(file.readAll().contains("jot append"));
-        const QFileInfo link(home.path() + "/.claude/skills/jot");
+        QVERIFY(file.readAll().contains("oma-note append"));
+        const QFileInfo link(home.path() + "/.claude/skills/oma-note");
         QVERIFY(link.isSymLink());
-        QVERIFY(QFileInfo::exists(home.path() + "/.claude/skills/jot/SKILL.md"));
+        QVERIFY(QFileInfo::exists(home.path() + "/.claude/skills/oma-note/SKILL.md"));
     }
 };
 
-QTEST_MAIN(JotTests)
-#include "jot_tests.moc"
+QTEST_MAIN(OmaNoteTests)
+#include "oma_note_tests.moc"

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=OMA Note
+Name[da]=OMA Note
+Name[ar]=OMA Note
+Comment=Quick notes that save as you type, and can sit on your desktop
+Comment[da]=Hurtige noter, der gemmes, mens du skriver – og kan ligge på skrivebordet
+Comment[ar]=ملاحظات سريعة تُحفظ أثناء الكتابة، ويمكن وضعها على سطح المكتب
+Exec=oma-note open
+Icon=oma-note
+Terminal=false
+Categories=Utility;TextEditor;
+StartupWMClass=oma-note

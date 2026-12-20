@@ -117,7 +117,7 @@ void printNoteList(const QList<Note> &notes, bool json, const QString &query = {
 // Notes loaded into memory, then matched by full id or a unique prefix.
 bool findNote(const QList<Note> &notes, const QString &wanted, Note *found, QString *error) {
     if (wanted.isEmpty()) {
-        *error = QStringLiteral("Name a note id; `jot list` shows them.");
+        *error = QStringLiteral("Name a note id; `oma-note list` shows them.");
         return false;
     }
     for (const Note &note : notes) {
@@ -277,7 +277,7 @@ int skill(const QStringList &arguments) {
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Print the agent skill, or install it with: skill install."));
     parser.addHelpOption();
-    parser.addPositionalArgument(QStringLiteral("install"), QStringLiteral("Copy to ~/.agents/skills/jot and link into ~/.claude/skills."),
+    parser.addPositionalArgument(QStringLiteral("install"), QStringLiteral("Copy to ~/.agents/skills/oma-note and link into ~/.claude/skills."),
                                  QStringLiteral("[install]"));
     parser.process(commandArguments(arguments));
     QFile bundled(QStringLiteral(":/skill.md"));
@@ -290,22 +290,22 @@ int skill(const QStringList &arguments) {
         return 0;
     }
     if (action != QStringLiteral("install"))
-        return fail(QStringLiteral("Use jot skill to print the skill, or jot skill install."));
+        return fail(QStringLiteral("Use oma-note skill to print the skill, or oma-note skill install."));
     const QDir home = QDir::home();
-    const QString directory = home.filePath(QStringLiteral(".agents/skills/jot"));
+    const QString directory = home.filePath(QStringLiteral(".agents/skills/oma-note"));
     QSaveFile file(directory + QStringLiteral("/SKILL.md"));
     if (!QDir().mkpath(directory) || !file.open(QIODevice::WriteOnly) || file.write(text) < 0 || !file.commit())
         return fail(QStringLiteral("Could not write ") + file.fileName());
     print(stdout, QStringLiteral("Installed ") + file.fileName());
     if (!home.exists(QStringLiteral(".claude")))
         return 0;
-    const QString link = home.filePath(QStringLiteral(".claude/skills/jot"));
+    const QString link = home.filePath(QStringLiteral(".claude/skills/oma-note"));
     const QFileInfo existing(link);
     if (existing.isSymLink())
         QFile::remove(link);
     else if (existing.exists())
         return fail(link + QStringLiteral(" exists and is not a link; leaving it alone."));
-    if (!home.mkpath(QStringLiteral(".claude/skills")) || !QFile::link(QStringLiteral("../../.agents/skills/jot"), link))
+    if (!home.mkpath(QStringLiteral(".claude/skills")) || !QFile::link(QStringLiteral("../../.agents/skills/oma-note"), link))
         return fail(QStringLiteral("Could not link ") + link);
     print(stdout, QStringLiteral("Linked ") + link);
     return 0;
@@ -326,11 +326,11 @@ int help(const QStringList &arguments) {
 
 QString cliSummary() {
     return QStringLiteral(
-        "Jot — quick notes that save as you type.\n"
+        "OMA Note — quick notes that save as you type.\n"
         "\n"
-        "Usage: jot <command> [options]\n"
+        "Usage: oma-note <command> [options]\n"
         "\n"
-        "  open                      Open the Jot window\n"
+        "  open                      Open the OMA Note window\n"
         "  new [text...]             Create a note and print its id\n"
         "  list                      List notes, newest first\n"
         "  search <query...>         Find notes containing every word\n"
@@ -339,7 +339,7 @@ QString cliSummary() {
         "  skill [install]           Print the agent skill, or install it\n"
         "  help [command]            Show this help or one command's options\n"
         "\n"
-        "Every command takes --json. `jot help <command>` shows its options.");
+        "Every command takes --json. `oma-note help <command>` shows its options.");
 }
 
 bool isCliCommand(const QString &word) {
@@ -358,7 +358,7 @@ int runCli(const QStringList &arguments) {
         return 0;
     }
     if (command == QStringLiteral("--version") || command == QStringLiteral("-v")) {
-        print(stdout, QStringLiteral("jot ") + QCoreApplication::applicationVersion());
+        print(stdout, QStringLiteral("oma-note ") + QCoreApplication::applicationVersion());
         return 0;
     }
     if (command == QStringLiteral("new"))
