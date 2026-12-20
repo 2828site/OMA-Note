@@ -36,11 +36,22 @@ Window {
                        1)
     }
 
+    // Called from C++ on every mouse press, before the click reaches the
+    // editor or a button, so whichever card was pressed comes to the front.
+    function raiseCardAt(px, py) {
+        const target = surface.childAt(px, py)
+        if (target && typeof target.bringToFront === "function")
+            target.bringToFront()
+    }
+
     Item {
         id: surface
         anchors.fill: parent
         LayoutMirroring.enabled: canvas.rightToLeft
         LayoutMirroring.childrenInherit: true
+        // The last desktop note the person clicked or dragged gets the next
+        // number and so sits above the others while they overlap.
+        property int topZ: 0
 
         Repeater {
             model: canvas.noteList
@@ -53,6 +64,13 @@ Window {
                 y: modelData.y
                 width: modelData.width
                 height: modelData.height
+
+                function bringToFront() {
+                    surface.topZ += 1
+                    cardHost.z = surface.topZ
+                }
+
+                Component.onCompleted: bringToFront()
 
                 // Saves the card's current place while it is being moved or
                 // resized; commit updates the input mask and writes right away.
@@ -105,7 +123,6 @@ Window {
                                 pressY = point.y
                                 startX = cardHost.x
                                 startY = cardHost.y
-                                cardHost.z = 1
                             }
                             onPositionChanged: function(mouse) {
                                 if (!pressed)
@@ -117,14 +134,8 @@ Window {
                                                                  startY + point.y - pressY))
                                 cardHost.persist(false)
                             }
-                            onReleased: {
-                                cardHost.z = 0
-                                cardHost.persist(true)
-                            }
-                            onCanceled: {
-                                cardHost.z = 0
-                                cardHost.persist(true)
-                            }
+                            onReleased: cardHost.persist(true)
+                            onCanceled: cardHost.persist(true)
                         }
 
                         RowLayout {
@@ -276,7 +287,6 @@ Window {
                             pressY = point.y
                             startWidth = cardHost.width
                             startHeight = cardHost.height
-                            cardHost.z = 1
                         }
                         onPositionChanged: function(mouse) {
                             if (!pressed)
@@ -288,14 +298,8 @@ Window {
                                                                                      startHeight + point.y - pressY)))
                             cardHost.persist(false)
                         }
-                        onReleased: {
-                            cardHost.z = 0
-                            cardHost.persist(true)
-                        }
-                        onCanceled: {
-                            cardHost.z = 0
-                            cardHost.persist(true)
-                        }
+                        onReleased: cardHost.persist(true)
+                        onCanceled: cardHost.persist(true)
 
                         Label {
                             anchors.right: parent.right

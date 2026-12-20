@@ -56,6 +56,16 @@ QQuickItem *item(QQuickItem *from, const QString &name) {
     return nullptr;
 }
 
+QList<QQuickItem *> items(QQuickItem *from, const QString &name) {
+    QList<QQuickItem *> found;
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name)
+            found.append(child);
+        found.append(items(child, name));
+    }
+    return found;
+}
+
 // QTest types only into widgets; a QWindow takes the same key events sent
 // directly, with the text a real keyboard would produce.
 void typeText(QWindow *window, const QString &text) {
@@ -1133,6 +1143,63 @@ private slots:
                                       .toArray()
                                       .size(),
                                   0, 2000);
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+
+    void desktopClickingANoteBringsItToFront() {
+        QTemporaryDir dir, data;
+        const QString noteA = seedNote(data.path(), "Alpha note\nbody alpha");
+        QTest::qWait(10);
+        const QString noteB = seedNote(data.path(), "Beta note\nbody beta");
+        QVERIFY(NoteStore::validId(noteA) && NoteStore::validId(noteB));
+        Translator translator(dir.path() + "/language");
+        Theme theme(dir.path());
+        Backend backend(data.path());
+        QQmlApplicationEngine engine;
+        DesktopNotes desktopNotes(&engine, &backend);
+        QQuickWindow *window = nullptr;
+        QStringList warnings;
+        QVERIFY(openWindow(engine, translator, theme, backend, desktopNotes, window, warnings));
+
+        desktopNotes.pin(noteA);
+        desktopNotes.pin(noteB);
+        QPointer<QQuickWindow> desktopWindow = desktopNotes.firstWindow();
+        QVERIFY(desktopWindow);
+        const QList<QQuickItem *> cards = items(desktopWindow->contentItem(), "desktopCard");
+        QCOMPARE(cards.size(), 2);
+        QQuickItem *cardA = nullptr, *cardB = nullptr;
+        for (QQuickItem *card : cards) {
+            const QString id = card->property("modelData").toMap().value("id").toString();
+            if (id == noteA)
+                cardA = card;
+            else if (id == noteB)
+                cardB = card;
+        }
+        QVERIFY(cardA && cardB);
+        // The note pinned last starts on top.
+        QVERIFY(cardB->z() > cardA->z());
+
+        desktopWindow->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(desktopWindow));
+
+        // Clicking the lower note's header brings it above the other one, and
+        // it stays there after the mouse is released.
+        const QPoint headerA(qRound(cardA->x()) + 20, qRound(cardA->y()) + 20);
+        QTest::mouseClick(desktopWindow, Qt::LeftButton, Qt::NoModifier, headerA);
+        QTRY_VERIFY(cardA->z() > cardB->z());
+
+        // Clicking in the exposed part of the other note's editor also raises
+        // it, without the handler swallowing the click meant for the editor.
+        const QPoint editorB(qRound(cardB->x()) + 10, qRound(cardB->y()) + 80);
+        QVERIFY(QRectF(cardB->position(), cardB->size()).contains(editorB));
+        QVERIFY(!QRectF(cardA->position(), cardA->size()).contains(editorB));
+        QTest::mouseClick(desktopWindow, Qt::LeftButton, Qt::NoModifier, editorB);
+        QTRY_VERIFY(cardB->z() > cardA->z());
+        auto *editor = item(cardB, "desktopEditor");
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->hasActiveFocus());
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

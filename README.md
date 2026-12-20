@@ -4,7 +4,7 @@
 
 OMA Note is a keyboard-first quick notes app for Omarchy. Open it and type: every note saves as you go, so there is no Save button and no file to name. Search narrows the list as you type, and a note's first line becomes its title.
 
-Any note can also be put on the desktop as its own sticky window. Press `Ctrl+D` or click **Put on desktop**, and the note sits on the desktop above the wallpaper and below your other windows: open programs cover it, so it never hides or disturbs what you are working on. Bring your windows out of the way (show the desktop) to bring the note back into view. Drag it by its header, resize it from the corner, and edit it right there; the main window follows along. Its position and size come back next time, and closing the main window leaves it on the desktop until you take it off or quit OMA Note.
+Any note can also be put on the desktop as its own sticky window. Press `Ctrl+D` or click **Put on desktop**, and the note sits on the desktop above the wallpaper and below your other windows: open programs cover it, so it never hides or disturbs what you are working on. Bring your windows out of the way (show the desktop) to bring the note back into view. Drag it by its header, resize it from the corner, and edit it right there; the main window follows along. When several desktop notes overlap, the one you last clicked or dragged sits on top. Its position and size come back next time, and closing the main window leaves it on the desktop until you take it off or quit OMA Note.
 
 ![A note pinned to the desktop](docs/oma-note-desktop.png)
 

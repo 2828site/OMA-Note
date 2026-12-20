@@ -12,6 +12,7 @@
 #include <QWindow>
 
 class Backend;
+class QEvent;
 class QQmlComponent;
 class QQmlEngine;
 class QQuickWindow;
@@ -59,6 +60,9 @@ public:
     // commit also refreshes the input mask and writes desktop.json at once.
     Q_INVOKABLE void updateGeometry(const QString &id, int x, int y, int width, int height, bool commit);
     Q_INVOKABLE void prepareToQuit();
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 signals:
     void pinnedChanged();

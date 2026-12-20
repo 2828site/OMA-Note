@@ -6,11 +6,13 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QEvent>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
 #include <QQmlComponent>
 #include <QQmlEngine>
 #include <QQuickWindow>
@@ -338,7 +340,22 @@ void DesktopNotes::ensureCanvas(const QString &key) {
     }
     if (m_windowMasks)
         window->setMask(mask);
+    window->installEventFilter(this);
     window->show();
+}
+
+bool DesktopNotes::eventFilter(QObject *watched, QEvent *event) {
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *window = qobject_cast<QQuickWindow *>(watched);
+        if (window && m_canvases.end() != std::find_if(m_canvases.begin(), m_canvases.end(), [window](const Canvas &c) {
+                return c.window == window;
+            })) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            QMetaObject::invokeMethod(window, "raiseCardAt", Q_ARG(QVariant, mouse->position().x()),
+                                      Q_ARG(QVariant, mouse->position().y()));
+        }
+    }
+    return QObject::eventFilter(watched, event);
 }
 
 void DesktopNotes::syncCanvases() {
