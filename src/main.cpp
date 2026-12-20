@@ -26,6 +26,10 @@ namespace {
 // running (maybe only with desktop notes, its main window closed) brings the
 // main window forward instead of starting a second writer on the same notes.
 QString serverName() {
+    // A test can run beside an already running copy without taking its socket.
+    const QString override = qEnvironmentVariable("OMA_NOTE_SOCKET");
+    if (!override.isEmpty())
+        return override;
     return QStringLiteral("oma-note-%1").arg(static_cast<qulonglong>(::getuid()));
 }
 

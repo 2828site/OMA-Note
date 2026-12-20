@@ -18,6 +18,7 @@
 #include <QSaveFile>
 #include <QScreen>
 #include <QTimer>
+#include <algorithm>
 
 namespace {
 
@@ -43,11 +44,25 @@ DesktopNotes::DesktopNotes(QQmlEngine *engine, Backend *backend, QObject *parent
     m_saveTimer.setInterval(250);
     connect(&m_saveTimer, &QTimer::timeout, this, &DesktopNotes::save);
     connect(m_backend, &Backend::noteRemoved, this, &DesktopNotes::unpin);
+
+    // Hyprland stacks layers on the same level chronologically: newer on top.
+    // Omarchy's animated background opens a transparent click-catcher named
+    // omarchy-background on the bottom layer; if it opens after our canvases it
+    // would swallow notes' mouse input. Remapping the canvases when that
+    // layer opens keeps them above it while staying on the bottom layer.
+    m_remapTimer.setSingleShot(true);
+    m_remapTimer.setInterval(60);
+    connect(&m_remapTimer, &QTimer::timeout, this, &DesktopNotes::remapCanvases);
+    if (m_layerShell)
+        watchHyprlandEvents();
 }
 
 DesktopNotes::~DesktopNotes() {
     m_quitting = true;
     m_saveTimer.stop();
+    m_remapTimer.stop();
+    m_reconnectTimer.stop();
+    m_events.disconnect(this);
     for (Canvas &canvas : m_canvases) {
         if (canvas.window) {
             canvas.window->close();
@@ -55,6 +70,52 @@ DesktopNotes::~DesktopNotes() {
         }
     }
     m_canvases.clear();
+}
+
+void DesktopNotes::watchHyprlandEvents() {
+    const QString signature = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    if (signature.isEmpty())
+        return;
+    const QString events = qEnvironmentVariable("XDG_RUNTIME_DIR") + QStringLiteral("/hypr/") + signature
+        + QStringLiteral("/.socket2.sock");
+    connect(&m_events, &QLocalSocket::readyRead, this, [this] {
+        while (m_events.canReadLine()) {
+            if (m_events.readLine().trimmed() == QByteArrayLiteral("openlayer>>omarchy-background"))
+                m_remapTimer.start();
+        }
+    });
+    connect(&m_events, &QLocalSocket::connected, this, [this] {
+        m_reconnectTimer.setInterval(1000);
+    });
+    // A socket that can't be reached or drops is tried again, less often each time.
+    m_reconnectTimer.setSingleShot(true);
+    m_reconnectTimer.setInterval(1000);
+    connect(&m_events, &QLocalSocket::disconnected, &m_reconnectTimer, qOverload<>(&QTimer::start));
+    connect(&m_events, &QLocalSocket::errorOccurred, &m_reconnectTimer, qOverload<>(&QTimer::start));
+    connect(&m_reconnectTimer, &QTimer::timeout, this, [this, events] {
+        m_reconnectTimer.setInterval(std::min(m_reconnectTimer.interval() * 2, 60000));
+        m_events.abort();
+        m_events.connectToServer(events, QIODevice::ReadOnly);
+    });
+    m_events.connectToServer(events, QIODevice::ReadOnly);
+}
+
+void DesktopNotes::remapCanvases() {
+    if (m_canvases.isEmpty() || !m_restored || m_quitting)
+        return;
+    // Create the new surfaces first so the app is never momentarily without a
+    // window while the main window is hidden, then close the old ones. A
+    // freshly mapped layer surface lands after the background layer in
+    // Hyprland's bottom layer.
+    const QList<Canvas> old = m_canvases;
+    m_canvases.clear();
+    syncCanvases();
+    for (const Canvas &canvas : old) {
+        if (canvas.window) {
+            canvas.window->close();
+            canvas.window->deleteLater();
+        }
+    }
 }
 
 QString DesktopNotes::geometryFilePath() const {

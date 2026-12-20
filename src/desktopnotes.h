@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QList>
+#include <QLocalSocket>
 #include <QObject>
 #include <QPointer>
 #include <QRect>
@@ -21,9 +22,11 @@ class QScreen;
 // wallpaper, below normal windows). The surface's input mask covers only the
 // cards, so the rest of the desktop stays click-through, and because the
 // surface itself never moves, dragging and resizing cards inside it stays
-// smooth. Elsewhere (tests, X11, offscreen) a full-screen always-at-the-bottom
-// window stands in for the layer surface. Positions, sizes and the set of
-// pinned notes are kept in desktop.json.
+// smooth. Omarchy's animated video background opens a click-catching bottom
+// layer of its own; when that layer opens, our canvases are remapped to stay
+// above it in the same bottom layer. Elsewhere (tests, X11, offscreen) a
+// full-screen always-at-the-bottom window stands in for the layer surface.
+// Positions, sizes and the set of pinned notes are kept in desktop.json.
 class DesktopNotes : public QObject {
     Q_OBJECT
     Q_PROPERTY(QStringList pinnedIds READ pinnedIds NOTIFY pinnedChanged)
@@ -88,6 +91,8 @@ private:
     Geometry defaultGeometry() const;
     void ensureCanvas(const QString &key);
     void syncCanvases();
+    void remapCanvases();
+    void watchHyprlandEvents();
     void load();
     void save();
     void scheduleSave();
@@ -100,6 +105,9 @@ private:
     QList<Pin> m_pins;
     QList<Canvas> m_canvases;
     QTimer m_saveTimer;
+    QTimer m_remapTimer;
+    QTimer m_reconnectTimer;
+    QLocalSocket m_events;
     bool m_restored = false;
     bool m_layerShell = false;
     bool m_windowMasks = false;
