@@ -4,7 +4,7 @@
 
 OMA Note is a keyboard-first quick notes app for Omarchy. Open it and type: every note saves as you go, so there is no Save button and no file to name. Search narrows the list as you type, and a note's first line becomes its title.
 
-Any note can also be put on the desktop as its own sticky window. Press `Ctrl+D` or click **Put on desktop**, and the note stays above your other windows on every workspace. Drag it by its header, resize it from the corner, and edit it right there; the main window follows along. Its position and size come back next time, and closing the main window leaves it on the desktop until you take it off or quit OMA Note.
+Any note can also be put on the desktop as its own sticky window. Press `Ctrl+D` or click **Put on desktop**, and the note sits on the desktop above the wallpaper and below your other windows: open programs cover it, so it never hides or disturbs what you are working on. Bring your windows out of the way (show the desktop) to bring the note back into view. Drag it by its header, resize it from the corner, and edit it right there; the main window follows along. Its position and size come back next time, and closing the main window leaves it on the desktop until you take it off or quit OMA Note.
 
 ![A note pinned to the desktop](docs/oma-note-desktop.png)
 
@@ -13,7 +13,7 @@ OMA Note follows the desktop's theme, light or dark, its rounding, its text size
 ## Notes
 
 - **Autosave.** Typing pauses for half a second and the note is written atomically through `QSaveFile`. Closing a window flushes anything still pending first.
-- **Desktop notes.** `Ctrl+D` pins the current note; the same shortcut on a pinned note, its × button, or deleting the note takes it off the desktop without deleting the text. Pinned notes and their places are kept in `~/.local/share/oma-note/desktop.json`. On Wayland they are layer-shell surfaces on the top layer, so they float above tiled windows and don't join the layout.
+- **Desktop notes.** `Ctrl+D` pins the current note; the same shortcut on a pinned note, its × button, or deleting the note takes it off the desktop without deleting the text. Pinned notes and their places are kept in `~/.local/share/oma-note/desktop.json`. On Wayland they are layer-shell surfaces on the bottom layer, below normal windows and above the wallpaper, so they never cover other programs and don't join the tiling layout.
 - **One running copy.** Launching OMA Note again brings the open window forward instead of starting a second writer. With only desktop notes open (the main window hidden), it restores the main window. `Ctrl+W` closes the window; `Ctrl+Q` quits every window.
 - **Drafts aren't clutter.** A new empty note is only written once it has text, unless it is pinned to the desktop. Ctrl+N on an empty note stays there instead of adding another.
 - **Failures are visible.** A save or delete that fails shows what went wrong in the window and keeps the text. If you close while a change still can't be saved, OMA Note asks before letting it go.

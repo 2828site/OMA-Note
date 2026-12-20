@@ -17,10 +17,11 @@ class QQuickWindow;
 class QScreen;
 
 // Desktop notes: each pinned note gets its own small, frameless window. On
-// Wayland it is a layer-shell surface on the top layer, so it floats above
-// the desktop on every workspace without joining the tiling layout; elsewhere
-// (tests, X11, offscreen) a normal always-on-top window stands in for it.
-// Positions, sizes and the set of pinned notes are kept in desktop.json.
+// Wayland it is a layer-shell surface on the bottom layer: above the wallpaper
+// and below normal windows, so it sits on the desktop without covering other
+// programs or joining the tiling layout. Elsewhere (tests, X11, offscreen) a
+// normal always-at-the-bottom window stands in for it. Positions, sizes and
+// the set of pinned notes are kept in desktop.json.
 class DesktopNotes : public QObject {
     Q_OBJECT
     Q_PROPERTY(QStringList pinnedIds READ pinnedIds NOTIFY pinnedChanged)

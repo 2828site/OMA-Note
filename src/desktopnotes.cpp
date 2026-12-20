@@ -194,7 +194,9 @@ void DesktopNotes::createWindow(Pin &pin) {
     QScreen *screen = screenFor(pin.geometry);
     if (m_layerShell) {
         if (auto *layer = LayerShellQt::Window::get(window)) {
-            layer->setLayer(LayerShellQt::Window::LayerTop);
+            // Bottom sits above the background and below normal windows:
+            // other programs cover the note, and the note never covers them.
+            layer->setLayer(LayerShellQt::Window::LayerBottom);
             layer->setAnchors(LayerShellQt::Window::Anchors(LayerShellQt::Window::AnchorTop)
                               | LayerShellQt::Window::AnchorLeft);
             layer->setExclusiveZone(-1);
@@ -210,8 +212,8 @@ void DesktopNotes::createWindow(Pin &pin) {
         window->resize(pin.geometry.width, pin.geometry.height);
     } else {
         // Offscreen tests, X11 and other platforms: an ordinary frameless
-        // always-on-top tool window in the same place.
-        window->setFlags(window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
+        // tool window kept at the bottom in the same place.
+        window->setFlags(window->flags() | Qt::FramelessWindowHint | Qt::WindowStaysOnBottomHint | Qt::Tool);
         if (screen)
             window->setPosition(screen->geometry().topLeft() + QPoint(pin.geometry.x, pin.geometry.y));
         window->resize(pin.geometry.width, pin.geometry.height);
