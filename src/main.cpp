@@ -2,6 +2,7 @@
 
 #include <QGuiApplication>
 #include <QIcon>
+#include <QImage>
 #include <QKeySequence>
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -135,13 +136,21 @@ int main(int argc, char *argv[]) {
         }
         const int delay = qEnvironmentVariableIsSet("OMARCHY_LOOK_DELAY_MS") ? qEnvironmentVariableIntValue("OMARCHY_LOOK_DELAY_MS") : 1500;
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, &desktopNotes, shot] {
-            QQuickWindow *target = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
             if (qEnvironmentVariableIsSet("OMARCHY_LOOK_DESKTOP")) {
-                if (QQuickWindow *desktopWindow = desktopNotes.firstWindow())
-                    target = desktopWindow;
+                if (QQuickWindow *desktopWindow = desktopNotes.firstWindow()) {
+                    // The desktop notes live as cards in a full-screen surface;
+                    // crop the capture to the first card.
+                    QImage image = desktopWindow->grabWindow();
+                    const QRect noteRect = desktopNotes.firstNoteRect();
+                    if (!noteRect.isEmpty() && image.rect().contains(noteRect))
+                        image = image.copy(noteRect);
+                    image.save(shot);
+                    QCoreApplication::quit();
+                    return;
+                }
             }
-            if (target)
-                target->grabWindow().save(shot);
+            if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
+                window->grabWindow().save(shot);
             QCoreApplication::quit();
         });
     }

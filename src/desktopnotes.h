@@ -2,12 +2,12 @@
 
 #include <QList>
 #include <QObject>
-#include <QPoint>
 #include <QPointer>
-#include <QSize>
+#include <QRect>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVariantMap>
 #include <QWindow>
 
 class Backend;
@@ -16,15 +16,18 @@ class QQmlEngine;
 class QQuickWindow;
 class QScreen;
 
-// Desktop notes: each pinned note gets its own small, frameless window. On
-// Wayland it is a layer-shell surface on the bottom layer: above the wallpaper
-// and below normal windows, so it sits on the desktop without covering other
-// programs or joining the tiling layout. Elsewhere (tests, X11, offscreen) a
-// normal always-at-the-bottom window stands in for it. Positions, sizes and
-// the set of pinned notes are kept in desktop.json.
+// Desktop notes: pinned notes are drawn as cards inside one transparent,
+// full-screen layer-shell surface per monitor, on the bottom layer (above the
+// wallpaper, below normal windows). The surface's input mask covers only the
+// cards, so the rest of the desktop stays click-through, and because the
+// surface itself never moves, dragging and resizing cards inside it stays
+// smooth. Elsewhere (tests, X11, offscreen) a full-screen always-at-the-bottom
+// window stands in for the layer surface. Positions, sizes and the set of
+// pinned notes are kept in desktop.json.
 class DesktopNotes : public QObject {
     Q_OBJECT
     Q_PROPERTY(QStringList pinnedIds READ pinnedIds NOTIFY pinnedChanged)
+    Q_PROPERTY(QVariantMap notesByScreen READ notesByScreen NOTIFY notesChanged)
     Q_PROPERTY(bool quitting READ quitting NOTIFY quittingChanged)
 
 public:
@@ -36,9 +39,11 @@ public:
     void restore();
 
     QStringList pinnedIds() const;
+    QVariantMap notesByScreen() const;
     bool quitting() const { return m_quitting; }
     void setQuitting(bool quitting);
     QQuickWindow *firstWindow() const;
+    QRect firstNoteRect() const;
 
     Q_INVOKABLE bool isPinned(const QString &id) const;
     Q_INVOKABLE void toggle(const QString &id);
@@ -47,14 +52,14 @@ public:
     Q_INVOKABLE void openInMain(const QString &id);
     Q_INVOKABLE void showMain();
     Q_INVOKABLE void setMainWindow(QObject *window);
-    Q_INVOKABLE void startDrag(const QString &id, qreal globalX, qreal globalY);
-    Q_INVOKABLE void dragTo(const QString &id, qreal globalX, qreal globalY);
-    Q_INVOKABLE void startResize(const QString &id, qreal globalX, qreal globalY);
-    Q_INVOKABLE void resizeTo(const QString &id, qreal globalX, qreal globalY);
+    // Cards report their new rectangle while moving or resizing; the final
+    // commit also refreshes the input mask and writes desktop.json at once.
+    Q_INVOKABLE void updateGeometry(const QString &id, int x, int y, int width, int height, bool commit);
     Q_INVOKABLE void prepareToQuit();
 
 signals:
     void pinnedChanged();
+    void notesChanged();
     void quittingChanged();
     void openRequested(const QString &noteId);
 
@@ -69,18 +74,20 @@ private:
     struct Pin {
         QString id;
         Geometry geometry;
+    };
+    struct Canvas {
+        QString screenKey;
         QPointer<QQuickWindow> window;
-        QPoint dragOffset;
-        QPoint resizeCursor;
-        QSize resizeStart;
     };
 
     int indexOf(const QString &id) const;
+    static QString screenKey(QScreen *screen);
     QScreen *screenFor(const Geometry &geometry) const;
+    QString canvasKeyFor(const Pin &pin) const;
     void clampGeometry(Geometry &geometry) const;
     Geometry defaultGeometry() const;
-    void createWindow(Pin &pin);
-    void applyGeometry(const Pin &pin);
+    void ensureCanvas(const QString &key);
+    void syncCanvases();
     void load();
     void save();
     void scheduleSave();
@@ -91,8 +98,10 @@ private:
     QQmlComponent *m_component = nullptr;
     QPointer<QWindow> m_mainWindow;
     QList<Pin> m_pins;
+    QList<Canvas> m_canvases;
     QTimer m_saveTimer;
     bool m_restored = false;
     bool m_layerShell = false;
+    bool m_windowMasks = false;
     bool m_quitting = false;
 };

@@ -1091,23 +1091,37 @@ private slots:
         QCOMPARE(desktopNotes.pinnedIds(), QStringList{noteId});
         QPointer<QQuickWindow> desktopWindow = desktopNotes.firstWindow();
         QVERIFY(desktopWindow);
-        const QPoint origin = screenGeometry.topLeft();
-        QCOMPARE(desktopWindow->size(), QSize(300, 280));
-        QCOMPARE(desktopWindow->position(), origin + QPoint(startX, startY));
+        QCOMPARE(desktopWindow->size(), screenGeometry.size());
+        auto *card = item(desktopWindow->contentItem(), "desktopCard");
+        QVERIFY(card);
+        QCOMPARE(card->x(), qreal(startX));
+        QCOMPARE(card->y(), qreal(startY));
+        QCOMPARE(card->size(), QSizeF(300, 280));
 
-        // Dragging by the header moves the window and remembers where it went.
-        desktopNotes.startDrag(noteId, origin.x() + startX + 10, origin.y() + startY + 12);
-        desktopNotes.dragTo(noteId, origin.x() + 90 + 10, origin.y() + 100 + 12);
-        QCOMPARE(desktopWindow->position(), origin + QPoint(90, 100));
-        QTRY_COMPARE_WITH_TIMEOUT(firstPin(data.path()).value("x").toInt(), 90, 2000);
-        QCOMPARE(firstPin(data.path()).value("y").toInt(), 100);
+        // Dragging the header in steps moves the card inside the full-screen
+        // surface, and releasing writes its place to desktop.json.
+        const QPoint headerFrom(startX + 60, startY + 20);
+        const QPoint headerTo = headerFrom + QPoint(60, 60);
+        QTest::mousePress(desktopWindow, Qt::LeftButton, Qt::NoModifier, headerFrom);
+        for (int step = 1; step <= 4; ++step)
+            QTest::mouseMove(desktopWindow, headerFrom + QPoint(15 * step, 15 * step));
+        QCOMPARE(card->x(), qreal(startX + 60));
+        QCOMPARE(card->y(), qreal(startY + 60));
+        QTest::mouseRelease(desktopWindow, Qt::LeftButton, Qt::NoModifier, headerTo);
+        QCOMPARE(firstPin(data.path()).value("x").toInt(), startX + 60);
+        QCOMPARE(firstPin(data.path()).value("y").toInt(), startY + 60);
 
-        // Resizing from the corner changes the size and is saved too.
-        desktopNotes.startResize(noteId, origin.x() + 200, origin.y() + 200);
-        desktopNotes.resizeTo(noteId, origin.x() + 240, origin.y() + 230);
-        QCOMPARE(desktopWindow->size(), QSize(340, 310));
-        QTRY_COMPARE_WITH_TIMEOUT(firstPin(data.path()).value("width").toInt(), 340, 2000);
-        QCOMPARE(firstPin(data.path()).value("height").toInt(), 310);
+        // Resizing from the bottom-right grip does the same for the size.
+        const int movedX = startX + 60, movedY = startY + 60;
+        const QPoint resizeFrom(movedX + 300 - 6, movedY + 280 - 6);
+        const QPoint resizeTo = resizeFrom + QPoint(40, 32);
+        QTest::mousePress(desktopWindow, Qt::LeftButton, Qt::NoModifier, resizeFrom);
+        for (int step = 1; step <= 4; ++step)
+            QTest::mouseMove(desktopWindow, resizeFrom + QPoint(10 * step, 8 * step));
+        QCOMPARE(card->size(), QSizeF(340, 312));
+        QTest::mouseRelease(desktopWindow, Qt::LeftButton, Qt::NoModifier, resizeTo);
+        QCOMPARE(firstPin(data.path()).value("width").toInt(), 340);
+        QCOMPARE(firstPin(data.path()).value("height").toInt(), 312);
 
         // Deleting the note takes its desktop window and pin with it.
         backend.deleteCurrent();
